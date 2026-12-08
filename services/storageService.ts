@@ -2,6 +2,26 @@ import { User, Store, ReportData, UserRole, InventoryItem, InventoryUnit, PosTra
 import { supabase } from './supabaseClient';
 import { v4 as uuidv4 } from 'uuid';
 
+// Supabase/PostgREST caps every response at 1000 rows. A plain select('*') silently drops
+// everything past that — e.g. once reports passed 1000 rows, the newest ones vanished from
+// Reports History while the store+date existence check (a filtered query) still found them.
+const PAGE_SIZE = 1000;
+const fetchAllRows = async (table: string): Promise<{ data: any[]; error: any }> => {
+  const all: any[] = [];
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const { data, error } = await supabase
+      .from(table)
+      .select('*')
+      .order('id', { ascending: true }) // unique column => stable pages, no skips/duplicates
+      .range(from, from + PAGE_SIZE - 1);
+    if (error) return { data: [], error };
+    if (!data || data.length === 0) break;
+    all.push(...data);
+    if (data.length < PAGE_SIZE) break;
+  }
+  return { data: all, error: null };
+};
+
 const BARCODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 const mapInventoryUnit = (row: any): InventoryUnit => ({
@@ -253,7 +273,7 @@ export const storageService = {
     return [];
   },
   fetchReports: async (): Promise<ReportData[]> => {
-    const { data, error } = await supabase.from('reports').select('*');
+    const { data, error } = await fetchAllRows('reports');
     if (error) { console.error('Error fetching reports:', error); return []; }
     console.log('storageService.fetchReports returned', (data || []).length, 'rows');
     return (data || []).map((r: any) => ({
@@ -873,7 +893,7 @@ export const storageService = {
   
   // General Expenses
   fetchGeneralExpenses: async (): Promise<GeneralExpense[]> => {
-    const { data, error } = await supabase.from('general_expenses').select('*');
+    const { data, error } = await fetchAllRows('general_expenses');
     if (error) { console.error('Error fetching general expenses:', error); return []; }
     // Normalize date to YYYY-MM-DD (strip any time/timezone) so client-side date parsing
     // doesn't produce off-by-one days due to timezone conversions
